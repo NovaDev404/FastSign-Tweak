@@ -3,9 +3,9 @@
 #import "DNSClient.h"
 #import <objc/runtime.h>
 #import <substrate.h>
+#import <stdlib.h>
 
 static NSMutableDictionary<NSString *, NSValue *> *gOriginalImplementations;
-static NSMapTable<id, NSDate *> *gRecentPreflights;
 static NSLock *gHookLock;
 
 static NSString *NFDHookKey(id object, SEL selector) {
@@ -21,17 +21,6 @@ static IMP NFDOriginalFor(id object, SEL selector) {
     return value.pointerValue;
 }
 
-static BOOL NFDShouldSkipRecentPreflight(id object) {
-    [gHookLock lock];
-    NSDate *last = [gRecentPreflights objectForKey:object];
-    BOOL recent = last && [[NSDate date] timeIntervalSinceDate:last] < 18.0;
-    if (!recent) {
-        [gRecentPreflights setObject:[NSDate date] forKey:object];
-    }
-    [gHookLock unlock];
-    return recent;
-}
-
 static void NFDContinueOriginal(id object, SEL selector, IMP original) {
     if (!object || !original) return;
     ((void (*)(id, SEL))original)(object, selector);
@@ -43,7 +32,7 @@ static void NFDInstallActionReplacement(id self, SEL _cmd) {
 
     DNSConfiguration *configuration = DNSConfiguration.shared;
     NSString *uid = configuration.uid;
-    if (!configuration.enabled || uid.length == 0 || NFDShouldSkipRecentPreflight(self)) {
+    if (!configuration.enabled || uid.length == 0) {
         NFDContinueOriginal(self, _cmd, original);
         return;
     }
@@ -139,16 +128,23 @@ static void NFDHookBestActionMethod(Class targetClass, BOOL selfUpdate) {
     Method bestMethod = NULL;
     NSInteger bestScore = 0;
 
+    NSLog(@"[NexRevokeDNS] Inspecting %@ (%u direct methods).",
+          NSStringFromClass(targetClass), methodCount);
+
     for (unsigned int index = 0; index < methodCount; index++) {
         Method method = methods[index];
-        if (method_getNumberOfArguments(method) != 2) continue;
-
-        char returnType[16] = {0};
-        method_getReturnType(method, returnType, sizeof(returnType));
-        if (returnType[0] != 'v') continue;
-
         SEL selector = method_getName(method);
         NSString *name = NSStringFromSelector(selector);
+        char encoding[64] = {0};
+        method_getTypeEncoding(method);
+        method_getReturnType(method, encoding, sizeof(encoding));
+
+        unsigned int argumentCount = method_getNumberOfArguments(method);
+        NSLog(@"[NexRevokeDNS] Runtime method -[%@ %@] return=%s args=%u.",
+              NSStringFromClass(targetClass), name, encoding, argumentCount);
+
+        if (argumentCount != 2 || encoding[0] != 'v') continue;
+
         NSInteger score = NFDSelectorScore(name, selfUpdate);
         if (score > 0) {
             NSLog(@"[NexRevokeDNS] Hook candidate %@ -[%@ %@] (score %ld).",
@@ -190,7 +186,6 @@ void NFDInstallHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         gOriginalImplementations = [NSMutableDictionary dictionary];
-        gRecentPreflights = [NSMapTable weakToStrongObjectsMapTable];
         gHookLock = [[NSLock alloc] init];
 
         Class installRun = NFDFindFastSignClass(@"InstallRun", @"_TtC8FastSign10InstallRun");
