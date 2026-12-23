@@ -22,15 +22,24 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up Theos
-        uses: Randomblock1/theos-action@v1
-        with:
-          theos-dir: theos
-
-      - name: Install GNU tar
+      - name: Install build dependencies
         run: |
-          brew install gnu-tar
+          brew install ldid make gnu-tar
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Install Theos and iOS SDKs
+        env:
+          THEOS: ${{ github.workspace }}/theos
+        run: |
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          mkdir -p "$THEOS/sdks"
+          curl --fail --location --retry 3 https://github.com/theos/sdks/archive/refs/heads/master.tar.gz -o "$RUNNER_TEMP/theos-sdks.tar.gz"
+          mkdir -p "$RUNNER_TEMP/theos-sdks"
+          tar -xzf "$RUNNER_TEMP/theos-sdks.tar.gz" -C "$RUNNER_TEMP/theos-sdks"
+          find "$RUNNER_TEMP/theos-sdks" -maxdepth 2 -type d -name '*.sdk' -exec cp -R {} "$THEOS/sdks/" \;
+          test -n "$(find "$THEOS/sdks" -maxdepth 1 -type d -name '*.sdk' -print -quit)"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
 
       - name: Install Theos Jailed module
         env:
