@@ -1,5 +1,6 @@
 #import "InstallHooks.h"
 #import "DNSConfiguration.h"
+#import "DNSClient.h"
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <mach-o/nlist.h>
