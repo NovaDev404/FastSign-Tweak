@@ -136,7 +136,8 @@ static void NFDHookBestActionMethod(Class targetClass, BOOL selfUpdate) {
         SEL selector = method_getName(method);
         NSString *name = NSStringFromSelector(selector);
         char encoding[64] = {0};
-        method_getTypeEncoding(method);
+        const char *fullEncoding = method_getTypeEncoding(method);
+        (void)fullEncoding;
         method_getReturnType(method, encoding, sizeof(encoding));
 
         unsigned int argumentCount = method_getNumberOfArguments(method);
