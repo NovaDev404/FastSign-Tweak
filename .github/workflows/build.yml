@@ -1,0 +1,74 @@
+name: Build FastSign Tweak
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: Direct HTTPS download URL for the FastSign IPA (optional; provide it to build an injected IPA).
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ARM64 tweak
+    runs-on: macos-15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Theos
+        uses: Randomblock1/theos-action@v1
+        with:
+          theos-dir: theos
+
+      - name: Install GNU tar
+        run: |
+          brew install gnu-tar
+          echo "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Install Theos Jailed module
+        env:
+          THEOS: ${{ github.workspace }}/theos
+        run: |
+          git clone --depth 1 https://github.com/kabiroberai/theos-jailed.git "$RUNNER_TEMP/theos-jailed"
+          cd "$RUNNER_TEMP/theos-jailed"
+          # Use HTTPS for the legacy Substrate package download.
+          sed -i '' 's|http://apt.saurik.com|https://apt.saurik.com|' install
+          chmod +x install
+          ./install
+
+      - name: Build tweak dylib
+        run: |
+          make clean
+          make
+          mkdir -p build-output
+          find .theos/obj -maxdepth 1 -name '*.dylib' -exec cp {} build-output/ \;
+          test -n "$(find build-output -name '*.dylib' -print -quit)"
+
+      - name: Package injected FastSign IPA
+        if: github.event_name == 'workflow_dispatch' && inputs.ipa_url != ''
+        env:
+          IPA_URL: ${{ inputs.ipa_url }}
+        run: |
+          case "$IPA_URL" in
+            https://*) ;;
+            *) echo "ipa_url must be an HTTPS URL"; exit 1 ;;
+          esac
+          curl --fail --location --retry 3 --retry-delay 2 "$IPA_URL" -o "$RUNNER_TEMP/FastSign.ipa"
+          make package TARGET_IPA="$RUNNER_TEMP/FastSign.ipa" OUTPUT_NAME=FastSign-NexRevokeDNS.ipa
+          mkdir -p build-output
+          find packages -maxdepth 1 -name '*.ipa' -exec cp {} build-output/ \;
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FastSign-NexRevokeDNS-${{ github.sha }}
+          path: build-output/*
+          if-no-files-found: error
+          retention-days: 14
