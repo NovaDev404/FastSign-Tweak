@@ -198,7 +198,12 @@ static void NFDPresentUIDPrompt(BOOL isInitialSetup, BOOL enableAfterSave) {
         style:UIAlertActionStyleCancel
         handler:^(__unused UIAlertAction *action) {
             gDNSPromptVisible = NO;
-            if (isInitialSetup) gSetupDismissedForSession = YES;
+            if (isInitialSetup) {
+                // Choosing Enable but cancelling UID entry is treated as a saved opt-out.
+                [DNSConfiguration.shared completeSetupWithEnabled:NO uid:nil];
+                gSetupDismissedForSession = NO;
+                NSLog(@"[NexRevokeDNS] Initial setup cancelled; Dynamic saved as disabled.");
+            }
         }]];
 
     __weak UIAlertController *weakAlert = alert;
