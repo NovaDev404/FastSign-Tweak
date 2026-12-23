@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: fastsign-tweak-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build ARM64 tweak
@@ -21,6 +25,12 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Cache Theos and iOS SDKs
+        uses: actions/cache@v4
+        with:
+          path: theos
+          key: ${{ runner.os }}-theos-jailed-iphoneos-v1
 
       - name: Install build dependencies
         run: |
