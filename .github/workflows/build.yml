@@ -67,8 +67,42 @@ jobs:
           make clean
           make
           mkdir -p build-output
-          find .theos/obj -type f -name 'FastSignDNS.dylib' -exec cp {} build-output/ \;
-          test -n "$(find build-output -name '*.dylib' -print -quit)"
+          python3 - <<'PY'
+          import os
+          import shutil
+          import struct
+          import sys
+
+          # Copy only a genuine ARM64 Mach-O dynamic library (MH_DYLIB=6).
+          # Theos also emits dSYM companions whose names can end in .dylib.
+          candidates = []
+          for root, _, names in os.walk(".theos"):
+              for name in names:
+                  path = os.path.join(root, name)
+                  try:
+                      with open(path, "rb") as stream:
+                          header = stream.read(32)
+                      if len(header) < 16:
+                          continue
+                      magic, cpu_type, cpu_subtype, file_type = struct.unpack_from("<Iiii", header)
+                  except (OSError, struct.error):
+                      continue
+
+                  if magic == 0xFEEDFACF:
+                      print(f"Mach-O: filetype={file_type} cputype=0x{cpu_type & 0xffffffff:08x} {path}")
+                      if file_type == 6 and (cpu_type & 0xffffffff) == 0x0100000C:
+                          candidates.append(path)
+
+          if not candidates:
+              print("No ARM64 MH_DYLIB product found under .theos.", file=sys.stderr)
+              sys.exit(1)
+
+          preferred = [p for p in candidates if os.path.basename(p) == "FastSignDNS.dylib"]
+          source = preferred[0] if preferred else candidates[0]
+          shutil.copy2(source, "build-output/FastSignDNS.dylib")
+          print(f"Selected loadable tweak library: {source}")
+          PY
+          file build-output/FastSignDNS.dylib
 
       - name: Package injected FastSign IPA
         if: github.event_name == 'workflow_dispatch' && inputs.ipa_url != ''
