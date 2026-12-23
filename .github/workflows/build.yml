@@ -57,7 +57,7 @@ jobs:
           make clean
           make
           mkdir -p build-output
-          find .theos/obj -maxdepth 1 -name '*.dylib' -exec cp {} build-output/ \;
+          find .theos/obj -type f -name 'FastSignDNS.dylib' -exec cp {} build-output/ \;
           test -n "$(find build-output -name '*.dylib' -print -quit)"
 
       - name: Package injected FastSign IPA
