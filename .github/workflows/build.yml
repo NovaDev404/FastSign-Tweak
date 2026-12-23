@@ -42,12 +42,16 @@ jobs:
         env:
           THEOS: ${{ github.workspace }}/theos
         run: |
-          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          if [ ! -d "$THEOS/.git" ]; then
+            git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
+          fi
           mkdir -p "$THEOS/sdks"
-          curl --fail --location --retry 3 https://github.com/theos/sdks/archive/refs/heads/master.tar.gz -o "$RUNNER_TEMP/theos-sdks.tar.gz"
+          if ! find "$THEOS/sdks" -maxdepth 1 -type d -name '*.sdk' -print -quit | grep -q .; then
+            curl --fail --location --retry 3 https://github.com/theos/sdks/archive/refs/heads/master.tar.gz -o "$RUNNER_TEMP/theos-sdks.tar.gz"
           mkdir -p "$RUNNER_TEMP/theos-sdks"
           tar -xzf "$RUNNER_TEMP/theos-sdks.tar.gz" -C "$RUNNER_TEMP/theos-sdks"
-          find "$RUNNER_TEMP/theos-sdks" -maxdepth 2 -type d -name '*.sdk' -exec cp -R {} "$THEOS/sdks/" \;
+            find "$RUNNER_TEMP/theos-sdks" -maxdepth 2 -type d -name '*.sdk' -exec cp -R {} "$THEOS/sdks/" \;
+          fi
           test -n "$(find "$THEOS/sdks" -maxdepth 1 -type d -name '*.sdk' -print -quit)"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
 
