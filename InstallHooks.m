@@ -42,9 +42,9 @@ static uintptr_t NFDAddressOfLocalSymbol(const struct mach_header_64 *header,
                                           slide -
                                           (intptr_t)linkedit->fileoff);
     const struct nlist_64 *symbols =
-        (const struct nlist_64 *)(linkeditBase + symtab->symoff - linkedit->fileoff);
+        (const struct nlist_64 *)(linkeditBase + symtab->symoff);
     const char *strings =
-        (const char *)(linkeditBase + symtab->stroff - linkedit->fileoff);
+        (const char *)(linkeditBase + symtab->stroff);
 
     for (uint32_t index = 0; index < symtab->nsyms; index++) {
         const struct nlist_64 *symbol = &symbols[index];
