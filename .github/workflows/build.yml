@@ -118,9 +118,13 @@ jobs:
             *) echo "ipa_url must be an HTTPS URL"; exit 1 ;;
           esac
           curl --fail --location --retry 3 --retry-delay 2 "$IPA_URL" -o "$RUNNER_TEMP/FastSign.ipa"
-          make package TARGET_IPA="$RUNNER_TEMP/FastSign.ipa" OUTPUT_NAME=FastSign-NexRevokeDNS.ipa
+          # No Apple signing identity/profile is installed on this CI runner.
+          # Package an unsigned IPA so it can be signed later with your own profile.
+          make package TARGET_IPA="$RUNNER_TEMP/FastSign.ipa" OUTPUT_NAME=FastSign-NexRevokeDNS.ipa CODESIGN_IPA=0 EMBED_PROFILE=0
+          test -f packages/FastSign-NexRevokeDNS.ipa
+          unzip -t packages/FastSign-NexRevokeDNS.ipa
           mkdir -p build-output
-          find packages -maxdepth 1 -name '*.ipa' -exec cp {} build-output/ \;
+          cp packages/FastSign-NexRevokeDNS.ipa build-output/FastSign-NexRevokeDNS.ipa
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
