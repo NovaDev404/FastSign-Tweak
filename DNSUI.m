@@ -78,12 +78,9 @@ static BOOL NFDViewContainsSettingsText(UIView *view) {
     if ([accessibleElements isKindOfClass:NSArray.class]) {
         for (id element in accessibleElements) {
             if (element == view) continue;
-            if ([element isKindOfClass:UIView.class] &&
-                NFDViewContainsSettingsText((UIView *)element)) {
-                return YES;
-            }
-
-            if ([element respondsToSelector:@selector(accessibilityLabel)]) {
+            // Non-view accessibility elements do not appear in subviews.
+            if (![element isKindOfClass:UIView.class] &&
+                [element respondsToSelector:@selector(accessibilityLabel)]) {
                 NSString *label = [element valueForKey:@"accessibilityLabel"];
                 if ([label isKindOfClass:NSString.class] &&
                     ([label localizedCaseInsensitiveCompare:@"Settings"] == NSOrderedSame ||
