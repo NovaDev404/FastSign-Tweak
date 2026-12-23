@@ -1,25 +1,27 @@
 # FastSign NexRevokeDNS
 
-A Theos Jailed tweak for FastSign (`dev.fastsign.app`) that adds NexRevokeDNS Dynamic setup, persistent configuration, settings controls, and PPQ allowance requests.
+A Theos Jailed tweak for FastSign (`dev.fastsign.app`) that adds NexRevokeDNS Dynamic setup, persistent configuration, a Library Settings entry, and PPQ allowance requests.
 
 ## Features
 
 - First-launch prompt to enable or skip NexRevokeDNS Dynamic.
-- Requests and stores a Dynamic UID from [sideloading.net/dns](https://sideloading.net/dns/).
-- Stores the enabled state and UID in FastSign's app preferences.
-- Adds a NexRevokeDNS Dynamic control when the visible FastSign screen exposes a Settings label.
-- Sends `POST https://dns.sideloading.net/dynamic/<uid>/allowPPQ` before the hooked install/self-update entry points continue.
-- Continues the original FastSign operation if the DNS request fails, so a DNS outage does not strand an installation.
+- Requests a Dynamic UID from [sideloading.net/dns](https://sideloading.net/dns/).
+- Saves the first-run decision and UID in FastSign's standard app preferences. Choosing No Thanks, or cancelling UID entry during first-run setup, is saved as disabled so the prompt does not return.
+- Adds a NexRevokeDNS Dynamic control when FastSign's visible Settings screen exposes the Settings label through its UIKit or accessibility hierarchy.
+- Sends `POST https://dns.sideloading.net/dynamic/<uid>/allowPPQ` at the start of FastSign's shared `InstallRun.perform` path. The method accepts an optional self-update target, so this shared path is used for both app installs and FastSign self-updates.
+- Waits up to 12 seconds for the PPQ response before continuing the original operation. If the endpoint is unavailable or returns an unexpected response, the original install/update still continues.
 
 ## Build
 
-The project uses [Theos](https://github.com/theos/theos) and [Theos Jailed](https://github.com/kabiroberai/theos-jailed). The GitHub Actions workflow builds the ARM64 tweak on pushes and pull requests.
+The project uses [Theos](https://github.com/theos/theos) and [Theos Jailed](https://github.com/kabiroberai/theos-jailed).
 
-### Build the injected IPA
+GitHub Actions builds the ARM64 tweak on pushes and pull requests. Each build uploads the standalone `FastSignDNS.dylib` as an artifact.
 
-Run the **Build** workflow manually and provide a direct HTTPS URL to the FastSign IPA in the `ipa_url` input. The workflow downloads that IPA, injects the tweak, and uploads the resulting IPA as an artifact.
+### Build an injected IPA
 
-You can also build locally after installing Theos and Theos Jailed:
+Run the **Build FastSign Tweak** workflow manually and provide a direct HTTPS download URL to the FastSign IPA in the `ipa_url` input. The workflow downloads the IPA, injects the tweak, and uploads the resulting IPA as an artifact.
+
+For a local build after installing Theos and Theos Jailed:
 
 ```sh
 make clean package TARGET_IPA=/path/to/FastSign.ipa
@@ -27,21 +29,26 @@ make clean package TARGET_IPA=/path/to/FastSign.ipa
 
 The resulting IPA is written to `packages/`.
 
-## Important implementation notes
+## Hook implementation
 
-FastSign is a compiled SwiftUI app. The tweak uses runtime inspection to locate Objective-C-visible methods on FastSign's `FastSign.InstallRun` and `FastSign.SelfUpdateModel` classes. It only hooks zero-argument methods with a `void` return type and install/update-like selector names. The selected selectors are logged with the `[NexRevokeDNS]` prefix.
+FastSign 1.2.1 (build 11) is a compiled SwiftUI app. Its install entry point is a Swift asynchronous method:
 
-This is intentionally conservative: if a compatible method cannot be identified, the tweak logs that no install hook was found instead of guessing at a method signature. The settings entry is injected into a visible view whose accessibility/text tree contains “Settings”; SwiftUI layout changes may require adjusting that detection.
+`FastSign.InstallRun.perform(source:title:options:cert:paths:password:selfUpdate:)`
 
-The first build should be treated as an integration build. Check the device log for the discovered hook selectors and confirm the real FastSign install and self-update flows before relying on PPQ preflight behaviour.
+The method's local Mach-O symbol is resolved from the main executable's symbol table at runtime. A small ARM64 assembly trampoline preserves the Swift method's argument registers, instance context and async context while the tweak makes the PPQ request, then branches to Substrate's original-function trampoline.
+
+This is intentionally build-specific. If FastSign is updated and renames, changes the ABI of, or strips the local `InstallRun.perform` symbol, the hook will log that it could not find the method and will not patch a guessed address. Re-check the target symbol and function ABI against the new FastSign executable before relying on a new build.
+
+The settings control is attached to the visible Settings view when that view exposes a matching accessibility label or UIKit text element. SwiftUI layout changes may require adjusting this detection.
 
 ## Compatibility
 
 - Target bundle: `dev.fastsign.app`
 - Target executable: `FastSign`
-- Target minimum iOS: 17.0
-- Build architecture: ARM64
+- Analysed app version: FastSign 1.2.1 (build 11)
+- Minimum iOS: 17.0
+- Architecture: ARM64
 
 ## Privacy
 
-The Dynamic UID is stored locally in FastSign's standard preferences. It is sent only to the NexRevokeDNS Dynamic endpoint when the feature is enabled and a hooked installation/update entry point is called.
+The Dynamic UID is stored in FastSign's standard preferences. It is sent to `dns.sideloading.net` only when NexRevokeDNS Dynamic is enabled and an installation or self-update begins.
