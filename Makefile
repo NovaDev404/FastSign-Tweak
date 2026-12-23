@@ -1,8 +1,8 @@
+TARGET := iphone:clang:latest:17.0
+ARCHS := arm64
 MODULES = jailed
-include $(THEOS)/makefiles/common.mk
 
-TARGET = iphone:clang:latest:17.0
-ARCHS = arm64
+include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = FastSignDNS
 DISPLAY_NAME = FastSign NexRevokeDNS
