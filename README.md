@@ -19,12 +19,14 @@ GitHub Actions builds the ARM64 tweak on pushes and pull requests. Each build up
 
 ### Build an injected IPA
 
-Run the **Build FastSign Tweak** workflow manually and provide a direct HTTPS download URL to the FastSign IPA in the `ipa_url` input. The workflow downloads the IPA, injects the tweak, and uploads the resulting IPA as an artifact.
+Run the **Build FastSign Tweak** workflow manually and provide a direct HTTPS download URL to the FastSign IPA in the `ipa_url` input.
+
+The workflow packages the IPA with `CODESIGN_IPA=0 EMBED_PROFILE=0`. This is deliberate: the GitHub runner does not have your Apple signing certificate or provisioning profile, and Theos Jailed otherwise tries to use a nonexistent profile named `*`. The output is an **unsigned injected IPA**. Sign it afterwards using your own signing certificate/profile and your normal sideloading workflow before installing it.
 
 For a local build after installing Theos and Theos Jailed:
 
 ```sh
-make clean package TARGET_IPA=/path/to/FastSign.ipa
+make clean package TARGET_IPA=/path/to/FastSign.ipa CODESIGN_IPA=0 EMBED_PROFILE=0
 ```
 
 The resulting IPA is written to `packages/`.
