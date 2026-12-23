@@ -1,198 +1,132 @@
 #import "InstallHooks.h"
 #import "DNSConfiguration.h"
-#import "DNSClient.h"
-#import <objc/runtime.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
+#import <mach-o/nlist.h>
 #import <substrate.h>
-#import <stdlib.h>
+#import <stdint.h>
+#import <string.h>
 
-static NSMutableDictionary<NSString *, NSValue *> *gOriginalImplementations;
-static NSLock *gHookLock;
+void *gOriginalInstallRunPerform = NULL;
 
-static NSString *NFDHookKey(id object, SEL selector) {
-    return [NSString stringWithFormat:@"%@::%@",
-            NSStringFromClass(object_getClass(object)),
-            NSStringFromSelector(selector)];
-}
+static const char *kInstallRunPerformSymbol =
+    "_$s8FastSign10InstallRunC7perform6source5title7options4cert5paths8password10selfUpdateyAA9AppSourceO_SSAA0B7OptionsVAA11CertificateVAA0Q5StoreV5PathsVSSAA04SelfM0O6TargetVSgtYaF";
 
-static IMP NFDOriginalFor(id object, SEL selector) {
-    [gHookLock lock];
-    NSValue *value = gOriginalImplementations[NFDHookKey(object, selector)];
-    [gHookLock unlock];
-    return value.pointerValue;
-}
+static uintptr_t NFDAddressOfLocalSymbol(const struct mach_header_64 *header,
+                                         intptr_t slide,
+                                         const char *wantedName) {
+    if (!header || header->magic != MH_MAGIC_64 || !wantedName) return 0;
 
-static void NFDContinueOriginal(id object, SEL selector, IMP original) {
-    if (!object || !original) return;
-    ((void (*)(id, SEL))original)(object, selector);
-}
+    const struct symtab_command *symtab = NULL;
+    const struct segment_command_64 *linkedit = NULL;
 
-static void NFDInstallActionReplacement(id self, SEL _cmd) {
-    IMP original = NFDOriginalFor(self, _cmd);
-    if (!original) return;
-
-    DNSConfiguration *configuration = DNSConfiguration.shared;
-    NSString *uid = configuration.uid;
-    if (!configuration.enabled || uid.length == 0) {
-        NFDContinueOriginal(self, _cmd, original);
-        return;
-    }
-
-    NSString *selectorName = NSStringFromSelector(_cmd);
-    NSString *className = NSStringFromClass(object_getClass(self));
-    NSLog(@"[NexRevokeDNS] Preflighting %@ on %@.", selectorName, className);
-
-    id retainedObject = self;
-    SEL retainedSelector = _cmd;
-    [DNSClient allowPPQForUID:uid completion:^(BOOL success, NSString *message) {
-        if (success) {
-            NSLog(@"[NexRevokeDNS] %@", message);
-        } else {
-            NSLog(@"[NexRevokeDNS] PPQ preflight failed (%@). Continuing original operation.", message);
+    const uint8_t *cursor = (const uint8_t *)header + sizeof(struct mach_header_64);
+    for (uint32_t index = 0; index < header->ncmds; index++) {
+        const struct load_command *command = (const struct load_command *)cursor;
+        if (command->cmd == LC_SYMTAB) {
+            symtab = (const struct symtab_command *)command;
+        } else if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment =
+                (const struct segment_command_64 *)command;
+            if (strncmp(segment->segname, SEG_LINKEDIT, sizeof(segment->segname)) == 0) {
+                linkedit = segment;
+            }
         }
-
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NFDContinueOriginal(retainedObject, retainedSelector, original);
-        });
-    }];
-}
-
-static NSInteger NFDSelectorScore(NSString *name, BOOL selfUpdate) {
-    NSString *lower = name.lowercaseString;
-    if ([lower containsString:@":"] ||
-        [lower containsString:@"cancel"] ||
-        [lower containsString:@"stop"] ||
-        [lower containsString:@"retry"] ||
-        [lower containsString:@"check"] ||
-        [lower containsString:@"refresh"] ||
-        [lower containsString:@"complete"] ||
-        [lower containsString:@"finish"] ||
-        [lower containsString:@"dismiss"] ||
-        [lower containsString:@"failure"] ||
-        [lower hasPrefix:@"set"] ||
-        [lower hasPrefix:@"is"] ||
-        [lower hasPrefix:@"get"]) {
-        return 0;
+        cursor += command->cmdsize;
     }
 
-    if (selfUpdate) {
-        if ([lower isEqualToString:@"installupdate"] || [lower isEqualToString:@"performupdate"]) return 120;
-        if ([lower containsString:@"install"] && [lower containsString:@"update"]) return 115;
-        if ([lower isEqualToString:@"applyupdate"] || [lower isEqualToString:@"update"]) return 105;
-        if ([lower containsString:@"update"]) return 90;
-        if ([lower isEqualToString:@"start"] || [lower isEqualToString:@"run"]) return 55;
-        return 0;
+    if (!symtab || !linkedit || symtab->nsyms == 0 || symtab->strsize == 0) return 0;
+
+    uintptr_t linkeditBase = (uintptr_t)header + (uintptr_t)slide +
+                             (uintptr_t)linkedit->vmaddr - (uintptr_t)linkedit->fileoff;
+    const struct nlist_64 *symbols =
+        (const struct nlist_64 *)(linkeditBase + symtab->symoff - linkedit->fileoff);
+    const char *strings =
+        (const char *)(linkeditBase + symtab->stroff - linkedit->fileoff);
+
+    for (uint32_t index = 0; index < symtab->nsyms; index++) {
+        const struct nlist_64 *symbol = &symbols[index];
+        if ((symbol->n_type & N_STAB) != 0 || (symbol->n_type & N_TYPE) != N_SECT) continue;
+        if (symbol->n_un.n_strx == 0 || symbol->n_un.n_strx >= symtab->strsize) continue;
+
+        const char *name = strings + symbol->n_un.n_strx;
+        if (strcmp(name, wantedName) == 0 && symbol->n_value != 0) {
+            return (uintptr_t)symbol->n_value + (uintptr_t)slide;
+        }
     }
 
-    if ([lower isEqualToString:@"startinstall"] || [lower isEqualToString:@"performinstall"]) return 120;
-    if ([lower containsString:@"install"]) return 110;
-    if ([lower isEqualToString:@"start"] || [lower isEqualToString:@"run"]) return 100;
-    if ([lower isEqualToString:@"execute"] || [lower isEqualToString:@"perform"]) return 85;
-    if ([lower isEqualToString:@"begin"]) return 75;
     return 0;
 }
 
-static Class NFDFindFastSignClass(NSString *suffix, NSString *mangledName) {
-    Class direct = NSClassFromString([@"FastSign." stringByAppendingString:suffix]);
-    if (!direct) direct = objc_lookUpClass(mangledName.UTF8String);
-    if (direct) return direct;
-
-    int count = objc_getClassList(NULL, 0);
-    if (count <= 0) return Nil;
-
-    Class *classes = (__unsafe_unretained Class *)calloc((size_t)count, sizeof(Class));
-    if (!classes) return Nil;
-    count = objc_getClassList(classes, count);
-
-    Class match = Nil;
-    for (int index = 0; index < count; index++) {
-        const char *name = class_getName(classes[index]);
-        if (name && [[NSString stringWithUTF8String:name] hasSuffix:suffix]) {
-            match = classes[index];
-            break;
+void NFDRunPPQPreflight(void) {
+    @autoreleasepool {
+        DNSConfiguration *configuration = DNSConfiguration.shared;
+        if (!configuration.enabled) {
+            NSLog(@"[NexRevokeDNS] Dynamic is disabled; install continues without PPQ preflight.");
+            return;
         }
-    }
 
-    free(classes);
-    return match;
-}
-
-static void NFDHookBestActionMethod(Class targetClass, BOOL selfUpdate) {
-    if (!targetClass) {
-        NSLog(@"[NexRevokeDNS] %@ runtime class was not found.",
-              selfUpdate ? @"SelfUpdateModel" : @"InstallRun");
-        return;
-    }
-
-    unsigned int methodCount = 0;
-    Method *methods = class_copyMethodList(targetClass, &methodCount);
-    Method bestMethod = NULL;
-    NSInteger bestScore = 0;
-
-    NSLog(@"[NexRevokeDNS] Inspecting %@ (%u direct methods).",
-          NSStringFromClass(targetClass), methodCount);
-
-    for (unsigned int index = 0; index < methodCount; index++) {
-        Method method = methods[index];
-        SEL selector = method_getName(method);
-        NSString *name = NSStringFromSelector(selector);
-        char encoding[64] = {0};
-        const char *fullEncoding = method_getTypeEncoding(method);
-        (void)fullEncoding;
-        method_getReturnType(method, encoding, sizeof(encoding));
-
-        unsigned int argumentCount = method_getNumberOfArguments(method);
-        NSLog(@"[NexRevokeDNS] Runtime method -[%@ %@] return=%s args=%u.",
-              NSStringFromClass(targetClass), name, encoding, argumentCount);
-
-        if (argumentCount != 2 || encoding[0] != 'v') continue;
-
-        NSInteger score = NFDSelectorScore(name, selfUpdate);
-        if (score > 0) {
-            NSLog(@"[NexRevokeDNS] Hook candidate %@ -[%@ %@] (score %ld).",
-                  selfUpdate ? @"self-update" : @"install",
-                  NSStringFromClass(targetClass), name, (long)score);
-            if (score > bestScore) {
-                bestScore = score;
-                bestMethod = method;
-            }
+        NSString *uid = configuration.uid;
+        if (uid.length == 0) {
+            NSLog(@"[NexRevokeDNS] Dynamic is enabled but no UID is configured; install continues.");
+            return;
         }
-    }
 
-    if (bestMethod) {
-        SEL selector = method_getName(bestMethod);
-        IMP original = NULL;
-        NSString *key = [NSString stringWithFormat:@"%@::%@",
-                         NSStringFromClass(targetClass), NSStringFromSelector(selector)];
+        NSLog(@"[NexRevokeDNS] Requesting PPQ allowance before FastSign install/update.");
+        dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+        __block BOOL succeeded = NO;
+        __block NSString *responseMessage = @"No response received.";
 
-        MSHookMessageEx(targetClass, selector, (IMP)NFDInstallActionReplacement, &original);
-        if (original) {
-            [gHookLock lock];
-            gOriginalImplementations[key] = [NSValue valueWithPointer:original];
-            [gHookLock unlock];
-            NSLog(@"[NexRevokeDNS] Hooked %@ -[%@ %@].",
-                  selfUpdate ? @"self-update" : @"install",
-                  NSStringFromClass(targetClass), NSStringFromSelector(selector));
+        [DNSClient allowPPQForUID:uid completion:^(BOOL success, NSString *message) {
+            succeeded = success;
+            responseMessage = message ?: @"Empty response.";
+            dispatch_semaphore_signal(semaphore);
+        }];
+
+        dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC);
+        if (dispatch_semaphore_wait(semaphore, deadline) != 0) {
+            NSLog(@"[NexRevokeDNS] PPQ request timed out; continuing original operation.");
+            return;
+        }
+
+        if (succeeded) {
+            NSLog(@"[NexRevokeDNS] %@", responseMessage);
         } else {
-            NSLog(@"[NexRevokeDNS] Hook installation returned no original IMP for %@.", key);
+            NSLog(@"[NexRevokeDNS] PPQ request failed (%@); continuing original operation.",
+                  responseMessage);
         }
-    } else {
-        NSLog(@"[NexRevokeDNS] No compatible zero-argument action method found on %@.",
-              NSStringFromClass(targetClass));
     }
-
-    free(methods);
 }
 
 void NFDInstallHooks(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        gOriginalImplementations = [NSMutableDictionary dictionary];
-        gHookLock = [[NSLock alloc] init];
+        uint32_t imageCount = _dyld_image_count();
+        const struct mach_header_64 *mainHeader =
+            (const struct mach_header_64 *)_dyld_get_image_header(0);
+        intptr_t slide = _dyld_get_image_vmaddr_slide(0);
 
-        Class installRun = NFDFindFastSignClass(@"InstallRun", @"_TtC8FastSign10InstallRun");
-        Class selfUpdate = NFDFindFastSignClass(@"SelfUpdateModel", @"_TtC8FastSign15SelfUpdateModel");
+        if (!mainHeader || imageCount == 0) {
+            NSLog(@"[NexRevokeDNS] Could not inspect the main executable.");
+            return;
+        }
 
-        NFDHookBestActionMethod(installRun, NO);
-        NFDHookBestActionMethod(selfUpdate, YES);
+        uintptr_t target = NFDAddressOfLocalSymbol(mainHeader, slide,
+                                                    kInstallRunPerformSymbol);
+        if (!target) {
+            NSLog(@"[NexRevokeDNS] FastSign InstallRun.perform symbol was not found. "
+                  "This FastSign build may have changed or stripped local symbols.");
+            return;
+        }
+
+        MSHookFunction((void *)target, (void *)&NFDInstallRunPerformHook,
+                       &gOriginalInstallRunPerform);
+        if (!gOriginalInstallRunPerform) {
+            NSLog(@"[NexRevokeDNS] Failed to install InstallRun.perform hook.");
+            return;
+        }
+
+        NSLog(@"[NexRevokeDNS] Hooked FastSign InstallRun.perform at %p. "
+              "This shared path covers app installs and FastSign self-updates.", (void *)target);
     });
 }
